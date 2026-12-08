@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Club Launch</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  body.idle { cursor: none; }
+  #hint {
+    position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+    font: 13px "Segoe UI", system-ui, sans-serif; color: #fff; opacity: .6;
+    background: rgba(0,0,0,.35); padding: 6px 14px; border-radius: 20px;
+    transition: opacity .6s; pointer-events: none;
+  }
+  body.idle #hint, body.fs #hint { opacity: 0; }
+  #controls {
+    position: fixed; top: 14px; right: 14px; display: flex; gap: 8px;
+    transition: opacity .6s;
+  }
+  body.idle #controls { opacity: 0; pointer-events: none; }
+  #controls button {
+    width: 38px; height: 38px; padding: 0; border-radius: 50%; cursor: pointer;
+    display: grid; place-items: center;
+    background: rgba(20, 8, 45, .55); color: #fff;
+    border: 1px solid rgba(196, 165, 255, .55);
+    transition: background .2s, border-color .2s;
+  }
+  #controls button:hover { background: rgba(109, 40, 217, .75); border-color: #e9d5ff; }
+  #controls svg { width: 16px; height: 16px; fill: currentColor; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="controls">
+  <button id="btnRestart" title="Restart from the beginning (R)" aria-label="Restart">
+    <svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 1-7.75 10h2.1A6 6 0 1 0 12 6v3L7.5 5 12 1v3z"/></svg>
+  </button>
+  <button id="btnPause" title="Pause (Space)" aria-label="Pause"></button>
+</div>
+<div id="hint">Click or press F for fullscreen</div>
+<script src="config.js"></script>
+<script src="photos.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
