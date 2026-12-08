@@ -200,14 +200,36 @@ const sideX = i => i % 2 ? W * .72 : W * .28;
 const HOLD_MIDDLE = 3;             // seconds the rocket climbs straight up the middle after liftoff
 const MOVE_SPAN = .6;              // screen-heights of climb spent drifting from the middle to the left
 const holdAlt = () => ascAlt(HOLD_MIDDLE);
-let xKeys = [];
+let xKeys = [], midFrom = 0, midTo = 1;   // midFrom..midTo: the final move to the middle
 function buildXKeys() {
   const span = H * SIDE_SPAN;
   xKeys = [[RH / 2, W / 2], [holdAlt(), W / 2]];   // straight up the middle for the first seconds
   if (!zones.length) xKeys.push([holdAlt() + H * MOVE_SPAN, sideX(0)]);
   zones.forEach((z, i) => { xKeys.push([z - span, sideX(i)], [z + span, sideX(i)]); });
   const lastX = xKeys[xKeys.length - 1][1];
-  xKeys.push([NOO - H * 1.6, lastX], [NOO - RH / 2, W / 2]);
+  // as soon as the last balloon is behind: MID_T seconds to reach the middle, then straight up
+  midFrom = lastEventEnd();
+  midTo = ascAlt(timeAtAlt(midFrom) + MID_T);
+  xKeys.push([midFrom, lastX], [midTo, W / 2]);
+}
+const MID_T = 3;     // seconds to move into the middle after the last balloon event
+const RUN_T = 2;     // seconds from the middle to the noosphere
+const lastEventEnd = () => zones.length ? zones[zones.length - 1] + H * SIDE_SPAN : holdAlt() + H * MOVE_SPAN;
+// Re-times the end of the climb: from the last balloon, the rocket accelerates evenly so it is in the
+// middle MID_T seconds later and touches the noosphere RUN_T seconds after that.
+function finishAscent() {
+  const h0 = lastEventEnd(), end = NOO - RH / 2;
+  const i = asc.h.findIndex(v => v >= h0);
+  if (i < 1 || end - h0 < H * .5) return asc.t[asc.t.length - 1];
+  asc.t.length = i + 1; asc.h.length = i + 1;
+  const t0 = asc.t[i], hs = asc.h[i];
+  const v0 = (hs - asc.h[i - 1]) / (t0 - asc.t[i - 1]);
+  const T = MID_T + RUN_T, a = 2 * ((end - hs) - v0 * T) / (T * T);
+  for (let k = 1; k <= 200; k++) {
+    const t = T * k / 200;
+    asc.t.push(t0 + t); asc.h.push(hs + v0 * t + a * t * t / 2);
+  }
+  return t0 + T;
 }
 function ascX(h) {
   if (h <= xKeys[0][0]) return xKeys[0][1];
@@ -235,7 +257,10 @@ function timeAtAlt(h) {
 // fall: thrusters cut out, the capsule hangs for a moment, then drops (still nose-up),
 // rotates nose-down around the noosphere, and reaches the lower sky facing Earth.
 // chute: the parachutes open, the capsule swings upright under them and floats down onto the grass.
-const HOVER = 1.1;           // seconds the capsule hangs after the thrusters stop
+const CHUTE_FALL_T = 3.6;    // seconds for the parachutes to sink onto the landed capsule
+const PAN_AT = 1;            // seconds after touchdown when the camera starts panning to the next pad
+const NOO_FALL_T = 4;        // seconds the capsule takes to fall from space down to the noosphere
+const HOVER = 1.1;          // seconds the capsule hangs after the thrusters stop
 const CHUTE_T = 6;           // seconds under the parachutes until touchdown
 const CHUTE_K = 2.2;         // how hard the parachutes brake
 let fallLU = { t: [0], h: [0] }, CHUTE_ALT = 0, LAND_CY = 0, FALL_V = 0, CHUTE_V = 0;
@@ -246,10 +271,17 @@ function buildFall() {
   LAND_CY = RH * .44;                           // nose-down, its tip just dug into the ground
   CHUTE_ALT = LAND_CY + chuteDrop(CHUTE_T);
   const dist = SPACE_CY - CHUTE_ALT, dd = H * .01;
+  // 1) a slow, gentle drift from space down to the noosphere, taking exactly NOO_FALL_T seconds
+  const d1 = SPACE_CY - NOO, a1 = 2 * d1 / (NOO_FALL_T * NOO_FALL_T), v1 = a1 * NOO_FALL_T;
   fallLU = { t: [0], h: [SPACE_CY] };
-  let t = 0, d = 0;
+  for (let k = 1; k <= 120; k++) {
+    const t = NOO_FALL_T * k / 120;
+    fallLU.t.push(t); fallLU.h.push(SPACE_CY - a1 * t * t / 2);
+  }
+  // 2) below the noosphere it picks up speed toward Earth
+  let t = NOO_FALL_T, d = d1;
   while (d < dist) {
-    const step = Math.min(dd, dist - d), v = Math.min(FALL_V, Math.sqrt(2 * a * (d + step / 2)) + H * .02);
+    const step = Math.min(dd, dist - d), v = Math.min(FALL_V, Math.sqrt(v1 * v1 + 2 * a * (d + step / 2 - d1)));
     t += step / v; d += step;
     fallLU.t.push(t); fallLU.h.push(SPACE_CY - d);
   }
@@ -282,12 +314,15 @@ function planLoop() {
   SP = { P, L: P * 1.4, intro: 2.5 };
   // the first photos ride weather balloons through the lower layers, the rest wait in space
   const nLayer = Math.min(EVENT_LAYERS, Math.floor(n / 2));
-  const ascentDur = buildAscent();
+  buildAscent();
   // each balloon sits at the same height within its layer; the first one waits until the rocket
   // has held the middle and drifted left, while every balloon still stays inside its own layer
   const zoneOff = clamp(holdAlt() + H * (MOVE_SPAN + SIDE_SPAN), LAYER * .6, LAYER - H * SIDE_SPAN * 1.05);
   zones = [];
   for (let i = 0; i < nLayer; i++) zones.push(LAYER * i + zoneOff);
+  // the third balloon comes sooner: just enough climb after the second for the rocket to switch sides
+  if (zones.length > 2) zones[2] = Math.min(zones[2], zones[1] + H * (2 * SIDE_SPAN + .8));
+  const ascentDur = finishAscent();
   buildXKeys();
   layerEvents = zones.map((z, i) => ({ p: active[i], i, type: i % 2 ? 'sondeL' : 'sonde', start: timeAtAlt(z) - SP.L / 2 }));
   // space events alternate sides (even: right, odd: left) and mix satellites and comets
@@ -297,9 +332,9 @@ function planLoop() {
   });
   const ns = spaceEvents.length;
   D = {
-    pad: 4.5, ascent: ascentDur, pierce: 2.4,
+    pad: 4.5, ascent: ascentDur, pierce: POP_AT + 1.3,
     space: ns ? SP.intro + (ns - 1) * P + SP.L + 1 : 8,
-    fall: buildFall(), chute: CHUTE_T, land: 7,
+    fall: buildFall(), chute: CHUTE_T, land: PAN_AT + 4.8,
   };
   // rocket x in space: opposite each event, slowly switching sides between them
   const hold = P * .25;
@@ -324,15 +359,27 @@ function phaseAt(t) {
   return ['pad', t];
 }
 
-const POP_AT = 1.1;          // the membrane pops
+const POP_AT = 1.5;          // seconds the rocket pushes against the membrane before it pops
 const SEP_AT = .7;           // seconds into space: the lower stage separates
+const FLAG_FADE = .6;        // seconds for the flags to be swept away after the pop
+const NOO_FAR = .45;         // in space the noosphere shrinks to this size, as if left far behind
 let purpleFrom = 0;
+let nooK = 1;                // current apparent size of the noosphere (1 = close up)
+// the noosphere recedes after the breach (shrinking to NOO_FAR) and comes back as the capsule falls toward it
+function noosphereScale(ph, lt, s) {
+  if (ph === "pierce") return lt < POP_AT ? 1 : lerp(1, NOO_FAR, ease.inOut(clamp((lt - POP_AT) / 3.5)));
+  if (ph === "space") return lerp(1, NOO_FAR, ease.inOut(clamp((lt + D.pierce - POP_AT) / 3.5)));
+  if (ph === "fall") return lerp(NOO_FAR, 1, ease.inOut(clamp((lt - HOVER) / NOO_FALL_T)));   // back to full size just as the capsule reaches it
+  return 1;
+}
 function rocketState(ph, lt) {
-  const s = { cx: W / 2, cy: RH / 2, ang: 0, thrust: 0, heat: 0, bulge: 0, bulgeX: W / 2, flags: 0, stage: 0 };
-  // flags fly only below the noosphere: on the pad and on the way up
-  if (ph === 'pad' || ph === 'ascent' || (ph === 'pierce' && lt < POP_AT)) s.flags = 1;
+  const s = { cx: W / 2, cy: RH / 2, ang: 0, thrust: 0, heat: 0, bulge: 0, bulgeX: W / 2, flags: 0, stage: 0, scale: 1 };
+  // flags fly only below the noosphere: on the pad and on the way up.
+  // When the membrane pops they are swept back by the blast and fade out (instead of vanishing at once).
+  const flagGone = ph === 'pierce' ? ease.inOut(clamp((lt - POP_AT) / FLAG_FADE)) : 0;
+  if (ph === 'pad' || ph === 'ascent' || ph === 'pierce') s.flags = 1 - flagGone;
   // flag angle: level while standing on the ground, 45 degrees down while flying
-  s.flagTilt = ph === 'pad' ? 0 : ph === 'ascent' ? ease.inOut(clamp(lt / 1.5)) : 1;
+  s.flagTilt = (ph === 'pad' ? 0 : ph === 'ascent' ? ease.inOut(clamp(lt / 1.5)) : 1) + .7 * flagGone;
   // after separation only the upper capsule is left, flying on its own small thrusters
   if ((ph === 'space' && lt >= SEP_AT) || ph === 'fall' || ph === 'chute' || ph === 'land') s.stage = 1;
   switch (ph) {
@@ -344,21 +391,25 @@ function rocketState(ph, lt) {
       const zw = zoneWeight(s.cy);
       s.cx = ascX(s.cy);
       const dh = H * .05, slope = (ascX(s.cy + dh) - ascX(s.cy - dh)) / (2 * dh);
-      s.thrust = lerp(.75, 1, zw);
+      // full power for the run at the noosphere: the flame grows longer and wider while moving to the middle
+      const boost = ease.smooth(clamp((s.cy - midFrom) / ((midTo - midFrom) * .5)));   // only once it heads for the middle
+      s.thrust = lerp(.75, 1, zw) + .9 * boost;
       s.ang = clamp(slope * .35, -.35, .35) + Math.sin(lt * 1.7) * .02;   // lean into the turn
       break;
     }
     case 'pierce': {
       const base = NOO - RH / 2;
-      s.thrust = 1.2;
+      s.thrust = 2.1 + .1 * Math.sin(lt * 30);
       if (lt < POP_AT) {
-        const k = ease.out(lt / POP_AT);
+        // pressed against the membrane: it stretches slowly and strains for POP_AT seconds before giving way
+        const u = lt / POP_AT;
+        const k = ease.out(u) + Math.sin(lt * 22) * .035 * Math.sin(Math.PI * u);
         s.cy = base + B * k; s.bulge = B * k;
       } else {
         const tt = lt - POP_AT, k = ease.out(clamp(tt / 1.3));
         s.cy = lerp(base + B, SPACE_CY, k);
         s.bulge = B * Math.exp(-5 * tt) * Math.cos(16 * tt);
-        s.thrust = lerp(1, .35, k);
+        s.thrust = lerp(1.9, .35, k);
       }
       break;
     }
@@ -400,7 +451,9 @@ function rocketState(ph, lt) {
       s.cy = LAND_CY;
       s.ang = dir * Math.PI + Math.sin(lt * 7) * .05 * Math.exp(-lt * 3);
       s.chute = 1;
-      s.collapse = ease.inOut(clamp(lt / 1.8));
+      // the canopies take their time to come down; the camera leaves before they reach the capsule
+      const u = clamp(lt / CHUTE_FALL_T);
+      s.collapse = u * u;
       break;
     }
   }
@@ -465,8 +518,8 @@ function events(ph, lt, s, dt) {
     if (lt >= SEP_AT && !flags.sep) {
       // stage separation: the lower part drops away tumbling, with a puff of gas
       flags.sep = true;
-      const py = s.cy - RH * .415;
-      stageObj = { x: s.cx, wy: py, vx: (Math.random() < .5 ? -1 : 1) * W * .04, vy: -H * .2, ang: s.ang, va: (Math.random() < .5 ? -1 : 1) * .9, thrust: 1 };
+      const py = s.cy - RH * .415 * s.scale;
+      stageObj = { x: s.cx, wy: py, vx: (Math.random() < .5 ? -1 : 1) * W * .04, vy: -H * .2, ang: s.ang, scale: s.scale, va: (Math.random() < .5 ? -1 : 1) * .9, thrust: 1 };
       for (let i = 0; i < 26; i++) {
         const a = Math.random() * TAU;
         addSmoke(s.cx, s.cy - RH * .33, Math.cos(a) * W * .08, Math.sin(a) * H * .08, RW * .18, 1.2, .55);
@@ -646,6 +699,10 @@ function drawNoosphere(s) {
 
   ctx.save();
   ctx.globalAlpha = vis;
+  // seen from far away (in space) the whole sphere looks smaller: shrink it around the top of its rim
+  const k = nooK;
+  // (it also sinks so that, at its smallest, only a low dome peeks up from the bottom edge)
+  if (k < .999) { const f = (1 - k) / (1 - NOO_FAR); ctx.translate(cx, lerp(sy, H * .9, f)); ctx.scale(k, k); ctx.translate(-cx, -sy); }
 
   // violet haze just under the rim (the "atmosphere" side)
   let g = ctx.createRadialGradient(cx, cy, R - H * .45, cx, cy, R);
@@ -657,7 +714,7 @@ function drawNoosphere(s) {
   g = ctx.createRadialGradient(cx, cy, R, cx, cy, R + H * .22);
   g.addColorStop(0, 'rgba(168,85,247,.35)'); g.addColorStop(1, 'rgba(168,85,247,0)');
   ctx.fillStyle = g;
-  ctx.beginPath(); ctx.rect(-60, -60, W + 120, H + 120); ctx.arc(cx, cy, R, 0, TAU, true); ctx.fill('evenodd');
+  ctx.beginPath(); ctx.rect(-W * 3, -H * 4, W * 7, H * 9); ctx.arc(cx, cy, R, 0, TAU, true); ctx.fill('evenodd');
 
   // constellation network floating above the rim
   const np = nodes.map(n => {
@@ -684,7 +741,13 @@ function drawNoosphere(s) {
   // the glowing rim itself
   ctx.globalCompositeOperation = 'lighter';
   ctx.beginPath();
-  for (let x = -40; x <= W + 40; x += 8) { const y = arcY(x); x === -40 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+  // (the whole upper half of the circle, so a shrunken sphere still shows a complete rim)
+  const nSeg = 420;
+  for (let i = 0; i <= nSeg; i++) {
+    const a = Math.PI + Math.PI * i / nSeg, px = cx + Math.cos(a) * R;
+    const py = cy + Math.sin(a) * R - s.bulge * Math.exp(-Math.pow((px - s.bulgeX) / bw, 2));
+    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  }
   const pulse = .85 + .15 * Math.sin(clock * 1.5);
   [[30, 'rgba(124,58,237,.14)'], [14, 'rgba(157,77,255,.28)'], [5, 'rgba(201,155,255,.7)'], [1.6, 'rgba(250,240,255,1)']]
     .forEach(([w, c]) => { ctx.lineWidth = w * pulse; ctx.strokeStyle = c; ctx.stroke(); });
@@ -766,20 +829,32 @@ function drawGrassTufts(gy) {
 function drawFlame(h, w, th) {
   const fl = .85 + .12 * Math.sin(clock * 40) + .08 * Math.random();
   const L = h * (.25 + .75 * th) * fl, y0 = h * .48;
+  const xw = 1 + .55 * Math.max(0, th - 1);     // above normal power the plume also gets wider
+  const gr = w * 1.8 * xw;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  let g = ctx.createRadialGradient(0, y0 + L * .2, 0, 0, y0 + L * .2, w * 1.8);
-  g.addColorStop(0, `rgba(255,150,70,${.4 * Math.min(1, th)})`); g.addColorStop(1, 'rgba(255,150,70,0)');
-  ctx.fillStyle = g; ctx.fillRect(-w * 1.8, y0 + L * .2 - w * 1.8, w * 3.6, w * 3.6);
+  let g = ctx.createRadialGradient(0, y0 + L * .2, 0, 0, y0 + L * .2, gr);
+  g.addColorStop(0, `rgba(255,150,70,${.4 * Math.min(1.5, th)})`); g.addColorStop(1, 'rgba(255,150,70,0)');
+  ctx.fillStyle = g; ctx.fillRect(-gr, y0 + L * .2 - gr, gr * 2, gr * 2);
   g = ctx.createLinearGradient(0, y0, 0, y0 + L);
   g.addColorStop(0, 'rgba(255,200,90,.95)'); g.addColorStop(.45, 'rgba(255,90,40,.7)'); g.addColorStop(1, 'rgba(160,40,255,0)');
   ctx.fillStyle = g;
-  ctx.beginPath(); ctx.moveTo(-w * .36, y0); ctx.quadraticCurveTo(-w * .5, y0 + L * .4, 0, y0 + L); ctx.quadraticCurveTo(w * .5, y0 + L * .4, w * .36, y0); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-w * .36, y0); ctx.quadraticCurveTo(-w * .5 * xw, y0 + L * .4, 0, y0 + L); ctx.quadraticCurveTo(w * .5 * xw, y0 + L * .4, w * .36, y0); ctx.fill();
   const L2 = L * .55;
   g = ctx.createLinearGradient(0, y0, 0, y0 + L2);
   g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.5, 'rgba(255,240,170,.8)'); g.addColorStop(1, 'rgba(255,200,100,0)');
   ctx.fillStyle = g;
-  ctx.beginPath(); ctx.moveTo(-w * .22, y0); ctx.quadraticCurveTo(-w * .28, y0 + L2 * .4, 0, y0 + L2); ctx.quadraticCurveTo(w * .28, y0 + L2 * .4, w * .22, y0); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-w * .22, y0); ctx.quadraticCurveTo(-w * .28 * xw, y0 + L2 * .4, 0, y0 + L2); ctx.quadraticCurveTo(w * .28 * xw, y0 + L2 * .4, w * .22, y0); ctx.fill();
+  if (th > 1.2) {
+    // shock diamonds: bright knots in the exhaust at full power
+    const k = clamp((th - 1.2) / .6);
+    for (let i = 1; i <= 3; i++) {
+      const dy = y0 + L2 * .35 * i, r = w * .16 * (1 - i * .18) * xw;
+      const dg = ctx.createRadialGradient(0, dy, 0, 0, dy, r * 2);
+      dg.addColorStop(0, `rgba(255,255,240,${.9 * k})`); dg.addColorStop(1, 'rgba(255,220,140,0)');
+      ctx.fillStyle = dg; ctx.beginPath(); ctx.ellipse(0, dy, r, r * 2, 0, 0, TAU); ctx.fill();
+    }
+  }
   ctx.restore();
 }
 function drawHeat(h, w, heat) {
@@ -862,7 +937,7 @@ function drawThrusters(h, w, th) {
 function drawRocket(s, sx, sy, part = 'all') {
   const h = RH, w = RW;
   ctx.save();
-  ctx.translate(sx, sy); ctx.rotate(s.ang);
+  ctx.translate(sx, sy); ctx.rotate(s.ang); ctx.scale(s.scale || 1, s.scale || 1);
   if (part === 'lower') ctx.translate(0, -h * .415);   // spin the dropped stage around its own middle
   if (part !== 'lower' && s.flags > .01) drawFlags(h, w, s.flags, s.flagTilt);
   if (part !== 'upper' && s.thrust > .01) drawFlame(h, w, s.thrust);
@@ -973,7 +1048,7 @@ function drawChutes(s, sx, sy) {
   if (!s.chute || s.chute <= .01) return;
   const o = s.chute, c = s.collapse || 0, h = RH, by = h * (SEP_Y + .03);
   const ax = sx - Math.sin(s.ang) * by, ay = sy + Math.cos(s.ang) * by;
-  const gy = screenY(0);
+
   const sway = Math.sin(clock * 1.3) * h * .06 * (1 - c);
   ctx.save();
   ctx.globalAlpha = clamp(o * 1.6);
@@ -982,10 +1057,10 @@ function drawChutes(s, sx, sy) {
     let cx = sx + sway + f * h * .72 * o, cy = ay - h * (.45 + .85 * o) + Math.abs(f) * h * .14;
     let tilt = f * .28 * (1 - c);
     if (c > 0) {
-      // deflating: drift right and settle flat on the ground
-      const tx = sx + h * (1 + f * .55 + .55), tch = ch * .18, ty = gy - tch * .6;
-      cw *= 1 + .25 * c; ch = lerp(ch, tch, c);
-      cx = lerp(cx, tx, c); cy = lerp(cy, ty, c);
+      // deflating: the canopies drift a little to the right, then sink down onto the capsule
+      const tch = ch * .3, tx = sx + f * h * .18, ty = ay - tch * .4 - (1 - Math.abs(f)) * h * .04;
+      cw = lerp(cw, h * .55, c); ch = lerp(ch, tch, c);
+      cx = lerp(cx, tx, c) + Math.sin(Math.PI * c) * h * .35; cy = lerp(cy, ty, c);
     }
     // lines
     ctx.strokeStyle = `rgba(235,235,245,${.75 * (1 - c * .6)})`; ctx.lineWidth = 1.1;
@@ -1259,12 +1334,13 @@ let loopT = 0, last = performance.now(), paused = false, prevPh = '';
 function render(dt) {
   const [ph, lt] = phaseAt(loopT);
   const s = rocketState(ph, lt);
+  nooK = noosphereScale(ph, lt, s);
   events(ph, lt, s, dt);
   updateParticles(dt);
   curPh = ph;
   camY = Math.max(0, s.cy - .48 * H);
   // after landing the camera slides right, onto the next pad
-  camX = ph === 'land' ? W * ease.inOut(clamp((lt - 2.2) / 3)) : 0;
+  camX = ph === 'land' ? W * ease.inOut(clamp((lt - PAN_AT) / 3)) : 0;
   const alt = s.cy;
   starScroll += dt * (ph === 'space' ? 45 : ph === 'pierce' ? 90 : 0);
   shake = Math.max(0, shake - dt * 1.6);
@@ -1283,15 +1359,15 @@ function render(dt) {
   drawGround(ph);
   if (stageObj) {
     const o = stageObj;
-    drawRocket({ ang: o.ang, thrust: o.thrust, flags: 0, heat: 0 }, o.x, screenY(o.wy), 'lower');
+    drawRocket({ ang: o.ang, thrust: o.thrust, flags: 0, heat: 0, scale: o.scale }, o.x, screenY(o.wy), 'lower');
   }
   if (ph === 'land') {
     // the next rocket, already waiting on the new pad
     drawRocket({ ang: 0, thrust: 0, flags: 1, flagTilt: 0, heat: 0 }, W * 1.5 - camX, screenY(RH / 2));
   }
   drawSmoke();
-  drawChutes(s, s.cx - camX, screenY(s.cy));
   drawRocket(s, s.cx - camX, screenY(s.cy), s.stage ? 'upper' : 'all');
+  drawChutes(s, s.cx - camX, screenY(s.cy));   // on top, so they can drape over the capsule
   drawSparks();
   ctx.restore();
 
@@ -1359,9 +1435,49 @@ window.addEventListener('keydown', e => {
   if (e.key === 'f' || e.key === 'F') toggleFullscreen();
   else if (e.key === 'r' || e.key === 'R') restart();
   else if (e.key === ' ') { setPaused(!paused); e.preventDefault(); }
-  else if (e.key === 'ArrowRight') loopT = Math.min(TOTAL - .01, loopT + 5);
-  else if (e.key === 'ArrowLeft') loopT = Math.max(0, loopT - 5);
+  else if (e.key === 'ArrowRight') skipEvent(1);
+  else if (e.key === 'ArrowLeft') skipEvent(-1);
 });
+
+// ---------- skipping between events ----------
+// stops: the launch, every photo event, the breach, the trip home and the landing
+function eventStops() {
+  const t = [0];
+  for (const ev of layerEvents) t.push(starts.ascent + ev.start + SP.L * .22);
+  t.push(starts.pierce - 2.5);
+  for (const ev of spaceEvents) t.push(starts.space + ev.start + SP.L * .22);
+  t.push(starts.fall, starts.chute - 1.5);
+  return t.filter(x => x >= 0 && x < TOTAL).sort((a, b) => a - b);
+}
+function jumpTo(t) {
+  loopT = clamp(t, 0, TOTAL - .01);
+  // start clean, and mark the one-off moments that are already behind us so they don't replay
+  parts.length = 0; ripples.length = 0; stageObj = null; flash = 0; shake = 0;
+  const [ph, lt] = phaseAt(loopT), past = k => loopT >= starts[k];
+  flags = {};
+  if (loopT >= starts.pierce + POP_AT) flags.pop = true;
+  if (loopT >= starts.space + SEP_AT) flags.sep = true;
+  if (past('fall')) flags.cut = true;
+  if (past('chute') || (ph === 'fall' && fallAlt(lt - HOVER) < NOO)) flags.re = true;
+  if (past('chute')) flags.chute = true;
+  if (past('land')) flags.land = true;
+}
+function skipEvent(dir) {
+  const stops = eventStops();
+  if (dir > 0) {
+    const nx = stops.find(x => x > loopT + .5);
+    if (nx !== undefined) jumpTo(nx);
+    else { advance(TOTAL - loopT + .001); jumpTo(0); }   // past the last stop: on to the next launch
+  } else {
+    // within the first 2 s of a stop, go to the one before it; otherwise back to its start
+    const prev = stops.filter(x => x < loopT - 2);
+    jumpTo(prev.length ? prev[prev.length - 1] : 0);
+  }
+}
+const btnPrev = document.getElementById('btnPrev'), btnNext = document.getElementById('btnNext');
+btnPrev.addEventListener('click', () => { skipEvent(-1); btnPrev.blur(); });
+btnNext.addEventListener('click', () => { skipEvent(1); btnNext.blur(); });
+window.boothSkip = skipEvent;   // for testing from the console
 let idleTimer;
 window.addEventListener('mousemove', () => {
   document.body.classList.remove('idle');
